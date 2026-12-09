@@ -1,0 +1,1 @@
+"""StemSplit desktop application."""

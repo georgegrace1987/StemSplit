@@ -1,0 +1,77 @@
+# StemSplit
+
+A Windows desktop app for recording system output, viewing its frequency
+spectrum, and separating music into instrument families using the pretrained
+Demucs `htdemucs_6s` model. Processing happens locally.
+
+Exported groups and how they map to the instrument taxonomy:
+
+| Group | Source | Taxonomy |
+|---|---|---|
+| Vocals | vocals | (not an instrument family) |
+| String | guitar + bass | String / Plucked |
+| Keyboard | piano | Keyboard / Acoustic |
+| Percussion | drums | Percussion |
+| Other | everything else | Wind, bowed strings, electronic, ... |
+
+No available model isolates bowed vs. plucked vs. struck strings, woodwind vs.
+brass, or synthesizers vs. samplers. Instead, after separation the **Other** and
+drums stems are scanned with the PANNs AudioSet tagger, which writes an
+estimated list of the taxonomy categories heard (also saved as
+`instruments.txt`). These are estimates; the first run downloads about 330 MB
+of tagger data. If tagging fails, separation still completes.
+
+## Setup
+
+Install **64-bit Python 3.11**, then in PowerShell from this folder:
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m stemsplit
+```
+
+Alternatively, if you have `uv`, run `uv venv --python 3.11 .venv` and
+`uv pip install --python .venv\Scripts\python.exe -r requirements.txt`.
+
+The dependencies include PyTorch and are large. The first separation downloads
+the Demucs model from its official model host; an internet connection is needed
+for that initial download. CPU separation can take several minutes. The
+default PyTorch installation runs on the CPU; a compatible CUDA installation
+may be installed separately according to PyTorch's instructions.
+
+## Use
+
+1. Select the Windows output device that is playing audio. Choose **Record
+   system audio**, choose a WAV file to save, then **Stop recording**. Capture
+   is loopback from the selected output, not the microphone. The app does not
+   play the audio or interrupt normal output.
+2. Alternatively, use **Open audio file** for WAV, FLAC, OGG, or other formats
+   supported by the installed libsndfile. High-resolution PCM files are read
+   at their original sample rate. Separation supports mono or stereo input.
+3. Select the desired stems and choose **Separate selected stems**. Choose an
+   output folder, not an audio file. The source's folder is preselected; click
+   **Choose** to use it, or select another folder. A new uniquely named
+   subfolder will hold the selected WAVs.
+   The frequency graph can display the mix or any exported stem.
+
+The graph shows an averaged spectrum, not a time-frequency spectrogram. During
+capture it shows the latest audio. Separation occurs after recording, not in
+real time. The four names are model output categories, **not verified
+instrument-presence detection**: `other` combines everything outside vocals,
+bass, and drums. Separation can contain artifacts and bleed; individual
+instruments such as guitar and piano cannot be selected separately.
+
+Capture is stereo, 48 kHz, 24-bit WAV. Demucs resamples its input to 44.1 kHz
+and exports stereo float32 WAV; it does not preserve the source's high
+resolution. Spectra for separated stems reflect those exports. Windows
+exclusive-mode or DRM-protected audio may not be capturable. Loopback behavior
+depends on the output device and Windows audio settings. Only record material
+you have permission to use.
+Silent or perfectly phase-cancelled mono mixes cannot be separated by Demucs.
+
+## Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+```
