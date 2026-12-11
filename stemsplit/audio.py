@@ -4,12 +4,14 @@ import ctypes
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 
 import numpy as np
 import soundcard as sc
@@ -59,6 +61,7 @@ TAG_CATEGORIES = {
 SAMPLE_RATE = 48000
 FFT_SIZE = 4096
 CAPTURE_FRAMES = 4800
+PITCH_CLASSES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 
 
 def spectrum(samples: np.ndarray, sample_rate: int) -> tuple[np.ndarray, np.ndarray]:
@@ -96,8 +99,99 @@ def file_spectrum(path: Path) -> tuple[np.ndarray, np.ndarray]:
     return frequencies, 10 * np.log10(np.maximum(total / count, 1e-12))
 
 
+def pitch_class_power(frequencies: np.ndarray, levels: np.ndarray) -> np.ndarray | None:
+    valid = (frequencies >= 20) & (frequencies <= 5000)
+    if not np.any(valid) or np.max(levels[valid]) < -90:
+        return None
+    midi = np.rint(69 + 12 * np.log2(frequencies[valid] / 440)).astype(int)
+    power = 10 ** (levels[valid] / 10)
+    return np.bincount(midi % 12, weights=power, minlength=12)
+
+
+def estimate_scale(frequencies: np.ndarray, levels: np.ndarray) -> str | None:
+    """Return the strongest pitch class in an average spectrum."""
+    chroma = pitch_class_power(frequencies, levels)
+    if chroma is None:
+        return None
+    return PITCH_CLASSES[int(np.argmax(chroma))]
+
+
+def estimate_chord(frequencies: np.ndarray, levels: np.ndarray) -> str | None:
+    """Estimate the dominant major or minor triad in an average spectrum."""
+    chroma = pitch_class_power(frequencies, levels)
+    if chroma is None:
+        return None
+    best_score = 0.0
+    best_chord = None
+    for root in range(12):
+        for third, suffix in ((4, ""), (3, "m")):
+            notes = chroma[[root, (root + third) % 12, (root + 7) % 12]]
+            if np.min(notes) < np.max(chroma) * 0.1:
+                continue
+            score = float(np.sum(notes))
+            if score > best_score:
+                best_score = score
+                best_chord = PITCH_CLASSES[root] + suffix
+    return best_chord
+
+
+def estimate_tempo(samples: np.ndarray, sample_rate: int) -> int | None:
+    """Estimate BPM from periodic rises in short-window audio energy."""
+    if samples.ndim == 1:
+        samples = samples[:, None]
+    frames_per_second = 20
+    frame_size = max(1, round(sample_rate / frames_per_second))
+    frame_count = len(samples) // frame_size
+    if frame_count < frames_per_second * 3:
+        return None
+    frames = samples[:frame_count * frame_size].reshape(frame_count, frame_size, -1)
+    energy = np.einsum("ijk,ijk->i", frames, frames) / (frame_size * frames.shape[2])
+    return tempo_from_energy(energy, frames_per_second)
+
+
+def tempo_from_energy(energy: np.ndarray, frames_per_second: int) -> int | None:
+    frame_count = len(energy)
+    if frame_count < frames_per_second * 3:
+        return None
+    onset = np.maximum(np.diff(energy, prepend=energy[0]), 0)
+    if np.max(onset) <= 1e-12:
+        return None
+    onset -= onset.mean()
+    fft_size = 1 << (2 * frame_count - 1).bit_length()
+    transformed = np.fft.rfft(onset, n=fft_size)
+    autocorrelation = np.fft.irfft(transformed * transformed.conj(), n=fft_size)[:frame_count]
+    autocorrelation /= np.arange(frame_count, 0, -1)
+    min_lag = round(frames_per_second * 60 / 240)
+    max_lag = round(frames_per_second * 60 / 40)
+    if frame_count <= max_lag or autocorrelation[0] <= 0:
+        return None
+    lag = min_lag + int(np.argmax(autocorrelation[min_lag:max_lag + 1]))
+    if autocorrelation[lag] / autocorrelation[0] < 0.1:
+        return None
+    return round(frames_per_second * 60 / lag)
+
+
+def file_tempo(path: Path) -> int | None:
+    """Estimate tempo without loading a whole source file into memory."""
+    frames_per_second = 20
+    energies = []
+    with sf.SoundFile(str(path)) as audio:
+        frame_size = max(1, round(audio.samplerate / frames_per_second))
+        while True:
+            samples = audio.read(frame_size * 200, dtype="float32", always_2d=True)
+            count = len(samples) // frame_size
+            if not count:
+                break
+            frames = samples[:count * frame_size].reshape(count, frame_size, -1)
+            energies.append(np.einsum("ijk,ijk->i", frames, frames) / (frame_size * frames.shape[2]))
+    if not energies:
+        return None
+    return tempo_from_energy(np.concatenate(energies), frames_per_second)
+
+
 class AnalysisWorker(QThread):
     result = Signal(object, object)
+    summary = Signal(object)
     error = Signal(str)
 
     def __init__(self, path: Path):
@@ -108,13 +202,15 @@ class AnalysisWorker(QThread):
         try:
             frequencies, levels = file_spectrum(self.path)
             self.result.emit(frequencies, levels)
+            self.summary.emit((estimate_scale(frequencies, levels), estimate_chord(frequencies, levels),
+                               file_tempo(self.path)))
         except Exception as exc:
             self.error.emit(f"Could not analyze audio: {exc}")
 
 
 class StemLoadWorker(QThread):
     """Compute each stem's average spectrum and load its samples for playback."""
-    result = Signal(object, object, int)
+    result = Signal(object, object, int, object)
     error = Signal(str)
 
     def __init__(self, paths: dict[str, Path]):
@@ -123,14 +219,16 @@ class StemLoadWorker(QThread):
 
     def run(self) -> None:
         try:
-            spectra, audio, rate = {}, {}, 44100
+            spectra, audio, summaries, rate = {}, {}, {}, 44100
             for stem, path in self.paths.items():
                 spectra[stem] = file_spectrum(path)
                 samples, rate = sf.read(str(path), dtype="float32", always_2d=True)
                 if samples.shape[1] == 1:
                     samples = np.repeat(samples, 2, axis=1)
                 audio[stem] = np.ascontiguousarray(samples[:, :2])
-            self.result.emit(spectra, audio, rate)
+                summaries[stem] = (estimate_scale(*spectra[stem]), estimate_chord(*spectra[stem]),
+                                   estimate_tempo(samples, rate))
+            self.result.emit(spectra, audio, rate, summaries)
         except Exception as exc:
             self.error.emit(f"Could not load stems: {exc}")
 
@@ -155,7 +253,14 @@ class CaptureWorker(QThread):
             if result < 0:
                 raise OSError(f"Could not initialize Windows audio thread (HRESULT {result:#x}).")
             try:
-                microphone = sc.get_microphone(self.device_id, include_loopback=True)
+                try:
+                    microphone = sc.get_microphone(self.device_id, include_loopback=True)
+                except Exception:
+                    # Bluetooth profile switches replace endpoint ids, so the selected one can go stale.
+                    default = sc.default_speaker()
+                    if default is None:
+                        raise
+                    microphone = sc.get_microphone(default.id, include_loopback=True)
                 # Reading must never wait on disk or FFT work, otherwise the loopback buffer
                 # overruns and the recording contains silent gaps. A writer thread does that work.
                 chunks: queue.Queue = queue.Queue()
@@ -291,8 +396,35 @@ def classification_report(model_output: Path) -> str:
     return "\n".join(lines)
 
 
+def run_demucs(command: list[str], environment: dict[str, str],
+               progress: Callable[[int], None] | None = None) -> None:
+    output = ""
+    line = ""
+    last_progress = -1
+    with subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=environment,
+        creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0),
+    ) as process:
+        assert process.stdout is not None
+        while char := process.stdout.read(1):
+            output = (output + char)[-4000:]
+            if char in "\r\n":
+                line = ""
+                continue
+            line = (line + char)[-4000:]
+            if progress is not None and (line.endswith("seconds/s") or line.endswith("s/seconds")):
+                match = re.match(r"\s*(\d{1,3})%\|", line)
+                if match:
+                    value = min(int(match.group(1)), 99)
+                    if value > last_progress:
+                        last_progress = value
+                        progress(value)
+        if process.wait():
+            raise RuntimeError(f"Demucs failed:\n{output.strip()}")
+
+
 def separate(source: Path, output_parent: Path, selected: tuple[str, ...],
-             tag: bool = False) -> tuple[dict[str, Path], str]:
+             tag: bool = False, progress: Callable[[int], None] | None = None) -> tuple[dict[str, Path], str]:
     if not selected or any(stem not in STEMS for stem in selected):
         raise ValueError("Select at least one valid stem.")
     with tempfile.TemporaryDirectory(prefix="stemsplit-") as temporary:
@@ -306,12 +438,7 @@ def separate(source: Path, output_parent: Path, selected: tuple[str, ...],
         # Leave CPU headroom so the UI stays responsive while Demucs runs.
         threads = str(max(1, (os.cpu_count() or 2) - 2))
         environment = {**os.environ, "OMP_NUM_THREADS": threads, "MKL_NUM_THREADS": threads}
-        completed = subprocess.run(
-            command, capture_output=True, text=True, errors="replace", env=environment,
-            creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
-        if completed.returncode:
-            detail = "\n".join(part for part in (completed.stdout, completed.stderr) if part).strip()
-            raise RuntimeError(f"Demucs failed:\n{detail[-4000:]}")
+        run_demucs(command, environment, progress)
         model_output = temporary_path / "separated" / MODEL / "input"
         for stem in selected:
             for part in FAMILIES[stem]:
@@ -332,6 +459,7 @@ def separate(source: Path, output_parent: Path, selected: tuple[str, ...],
 class SeparationWorker(QThread):
     result = Signal(object, str)
     error = Signal(str)
+    progress = Signal(int)
 
     def __init__(self, source: Path, output: Path, selected: tuple[str, ...], tag: bool = True):
         super().__init__()
@@ -342,6 +470,6 @@ class SeparationWorker(QThread):
 
     def run(self) -> None:
         try:
-            self.result.emit(*separate(self.source, self.output, self.selected, self.tag))
+            self.result.emit(*separate(self.source, self.output, self.selected, self.tag, self.progress.emit))
         except Exception as exc:
             self.error.emit(f"Separation failed: {exc}")

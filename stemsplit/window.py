@@ -1,11 +1,12 @@
 import re
 from pathlib import Path
+from string import Template
 
 import numpy as np
 import pyqtgraph as pg
 import soundcard as sc
 import soundfile as sf
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -16,7 +17,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QStyle,
     QVBoxLayout,
@@ -30,32 +33,72 @@ from .player import StemPlayer
 
 
 STYLE = """
-QWidget { background: #f7f5fb; color: #302f43; font-family: "Segoe UI"; font-size: 12px; }
+QWidget { background: $bg; color: $text; font-family: "Segoe UI"; font-size: 12px; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
-QScrollBar::handle:vertical { background: #cfc7e3; border-radius: 5px; min-height: 30px; }
+QScrollBar::handle:vertical { background: $scroll; border-radius: 5px; min-height: 30px; }
 QScrollBar:horizontal { background: transparent; height: 10px; margin: 0; }
-QScrollBar::handle:horizontal { background: #cfc7e3; border-radius: 5px; min-width: 30px; }
+QScrollBar::handle:horizontal { background: $scroll; border-radius: 5px; min-width: 30px; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
-QToolTip { background: #302f43; color: white; border: none; padding: 4px; }
-QFrame#card { background: #ffffff; border: 1px solid #ebe8f1; border-radius: 10px; }
+QToolTip { background: $text; color: $bg; border: none; padding: 4px; }
+QFrame#card { background: $card; border: 1px solid $border; border-radius: 10px; }
+QFrame#stem { background: transparent; border: 1px solid $stemborder; border-radius: 8px; }
 QLabel { background: transparent; }
-QLabel#title { font-size: 20px; font-weight: 700; color: #383151; }
-QLabel#subtitle, QLabel#hint { color: #777188; }
+QLabel#title { font-size: 20px; font-weight: 700; color: $title; }
+QLabel#hint { color: $hint; }
 QLabel#section { font-size: 13px; font-weight: 700; }
-QPushButton { background: #e9e3f7; border: none; border-radius: 6px; padding: 6px 10px; font-weight: 600; }
-QPushButton:hover { background: #dbd0f0; }
-QPushButton:disabled { background: #efedf2; color: #aaa5b1; }
-QPushButton#primary { background: #8774b9; color: white; }
-QPushButton#primary:hover { background: #7562a7; }
-QPushButton#primary:disabled { background: #d3ccdf; color: #f6f5f8; }
-QComboBox { background: #f8f6fb; border: 1px solid #e6e1ed; border-radius: 6px; padding: 5px 8px; }
-QCheckBox { spacing: 7px; }
+QProgressBar { background: $progress; border: none; border-radius: 4px; text-align: center; }
+QProgressBar::chunk { background: #39a85b; border-radius: 4px; }
+QPushButton { background: $btn; border: none; border-radius: 6px; padding: 6px 10px; font-weight: 600; }
+QPushButton:hover { background: $btnhover; }
+QPushButton:disabled { background: $btndis; color: $btndistext; }
+QPushButton#primary { background: $primary; color: white; }
+QPushButton#primary:hover { background: $primaryhover; }
+QPushButton#primary:disabled { background: $primarydis; color: $primarydistext; }
+QPushButton#section_toggle { background: transparent; border: none; padding: 2px 4px; text-align: left; font-size: 13px; font-weight: 700; color: $title; }
+QPushButton#section_toggle:hover { color: $primary; }
+QPushButton#collapse_toggle { background: transparent; border: none; padding: 2px; min-width: 24px; max-width: 24px; }
+QPushButton#collapse_toggle:hover { color: $primary; }
+QComboBox { background: $combo; border: 1px solid $comboborder; border-radius: 6px; padding: 5px 8px; }
+QCheckBox { spacing: 7px; background: transparent; }
 QCheckBox::indicator { width: 15px; height: 15px; }
 """
+THEMES = {
+    "light": dict(
+        bg="#f7f5fb", text="#302f43", scroll="#cfc7e3", card="#ffffff", border="#ebe8f1", stemborder="#cfc7e3",
+        title="#383151", hint="#777188", progress="#d9d9d9", btn="#e9e3f7", btnhover="#dbd0f0", btndis="#efedf2",
+        btndistext="#aaa5b1", primary="#8774b9", primaryhover="#7562a7", primarydis="#d3ccdf",
+        primarydistext="#f6f5f8", combo="#f8f6fb", comboborder="#e6e1ed", curve="#aa93d1", stemcurve="#8774b9"),
+    "dark": dict(
+        bg="#1e1c26", text="#e6e3ee", scroll="#4a4560", card="#2a2735", border="#3a3649", stemborder="#4a4560",
+        title="#e6e3ee", hint="#9d98ad", progress="#3a3649", btn="#3a3649", btnhover="#48435c", btndis="#2c2a36",
+        btndistext="#6c677a", primary="#8774b9", primaryhover="#9a88cc", primarydis="#3d3850",
+        primarydistext="#7b768a", combo="#332f41", comboborder="#48435c", curve="#b9a3e0", stemcurve="#a995d6"),
+}
 BASE_SIZE = (1020, 800)
 FREQ_TICKS = (20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000)
 MINI_TICKS = (100, 1000, 10000)
 DB_FLOOR, DB_CEIL = -120.0, 0.0
+
+
+class ToggleSwitch(QCheckBox):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(44, 24)
+        self.on_color = QColor("#8774b9")
+
+    def hitButton(self, pos) -> bool:
+        return self.rect().contains(pos)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self.on_color if self.isChecked() else QColor("#b9b4c6"))
+        painter.drawRoundedRect(self.rect(), 12, 12)
+        painter.setBrush(QColor("#ffffff"))
+        painter.drawEllipse(23 if self.isChecked() else 3, 3, 18, 18)
+        painter.end()
 
 
 def style_plot(plot: pg.PlotWidget, ticks: tuple[int, ...]) -> None:
@@ -114,8 +157,15 @@ def format_elapsed(elapsed: float, total: float) -> str:
     return f"{format_time(elapsed, long)} / {format_time(total, long)}"
 
 
-def scaled_style(scale: float) -> str:
-    return re.sub(r"(\d+)px", lambda m: f"{max(1, round(int(m.group(1)) * scale))}px", STYLE)
+def format_summary(summary: tuple[str | None, str | None, int | None]) -> str:
+    scale, chord, tempo = summary
+    tempo_text = f"{tempo} BPM" if tempo is not None else "—"
+    return f"Scale: {scale or '—'}\nChord: {chord or '—'}\nTempo: {tempo_text}"
+
+
+def scaled_style(scale: float, theme: str = "light") -> str:
+    sized = re.sub(r"(\d+)px", lambda m: f"{max(1, round(int(m.group(1)) * scale))}px", STYLE)
+    return Template(sized).safe_substitute(THEMES[theme])
 
 
 class MainWindow(QMainWindow):
@@ -126,6 +176,11 @@ class MainWindow(QMainWindow):
         self.resize(min(BASE_SIZE[0], int(screen.width() * 0.9)), min(BASE_SIZE[1], int(screen.height() * 0.9)))
         self.setMinimumSize(420, 360)
         self.scale = 0.0
+        self.settings = QSettings("StemSplit", "StemSplit")
+        self.settings.sync()
+        saved_theme = self.settings.value("theme", "light")
+        valid_theme = isinstance(saved_theme, str) and saved_theme in THEMES
+        self.theme = saved_theme if valid_theme else "light"
         self.scale_timer = QTimer(self)
         self.scale_timer.setSingleShot(True)
         self.scale_timer.setInterval(150)
@@ -153,11 +208,17 @@ class MainWindow(QMainWindow):
         self.live_levels: np.ndarray | None = None
         self.db_ranges: dict[pg.PlotWidget, tuple[float, float]] = {}
         self.live_shown = False
+        self.stem_spectra: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self.stem_live_frame: int | None = None
+        self.stem_info_labels: dict[str, QLabel] = {}
         self._build_ui()
-        self.scale = 0.0
-        self.apply_scale()
+        self.set_dark_mode(self.theme == "dark")
         self.refresh_devices()
         self.update_controls()
+        if self.settings.status() != self.settings.Status.NoError:
+            self.status.setText("Could not read the theme preference.")
+        elif not valid_theme:
+            self.status.setText("Invalid theme preference; using Light Mode.")
 
     def apply_scale(self) -> None:
         scale = min(self.width() / BASE_SIZE[0], self.height() / BASE_SIZE[1])
@@ -165,14 +226,50 @@ class MainWindow(QMainWindow):
         if scale == self.scale:
             return
         self.scale = scale
-        self.setStyleSheet(scaled_style(scale))
+        self.setStyleSheet(scaled_style(scale, self.theme))
         if hasattr(self, "plot"):
             font = QFont("Segoe UI")
             font.setPixelSize(max(10, round(12 * scale)))
             for name in ("bottom", "left"):
                 self.plot.getAxis(name).setTickFont(font)
                 self.plot.getAxis(name).setStyle(tickTextOffset=round(6 * scale))
-            self.plot.setMinimumHeight(round(80 * scale))
+            self.plot.setMinimumHeight(round(160 * scale))
+            self.plot_container.setMinimumHeight(self.plot.minimumHeight())
+            stem_font = QFont("Segoe UI")
+            stem_font.setPixelSize(max(10, round(11 * scale)))
+            for stem, plot in self.stem_plots.items():
+                plot.setMinimumHeight(max(120, round(150 * scale)))
+                self.stem_plot_containers[stem].setMinimumHeight(plot.minimumHeight())
+                for name in ("bottom", "left"):
+                    plot.getAxis(name).setTickFont(stem_font)
+
+    def set_dark_mode(self, dark: bool) -> None:
+        self.theme = "dark" if dark else "light"
+        self.theme_label.setText("Dark Mode" if dark else "Light Mode")
+        colors = THEMES[self.theme]
+        self.theme_switch.on_color = QColor(colors["primary"])
+        self.theme_switch.update()
+        label_style = {"color": colors["text"], "font-size": "9pt"}
+        self.plot.setLabel("bottom", "Frequency (Hz)", **label_style)
+        self.plot.setLabel("left", "Level (dBFS)", **label_style)
+        self.curve.setPen(pg.mkPen(colors["curve"], width=2))
+        for plot in (self.plot, *self.stem_plots.values()):
+            plot.setBackground(colors["card"])
+            for name in ("bottom", "left"):
+                axis = plot.getAxis(name)
+                axis.setPen(pg.mkPen(colors["text"]))
+                axis.setTextPen(pg.mkPen(colors["text"]))
+        for curve in self.stem_curves.values():
+            curve.setPen(pg.mkPen(colors["stemcurve"], width=1.5))
+        self.scale = 0.0
+        self.apply_scale()
+
+    def theme_changed(self, dark: bool) -> None:
+        self.set_dark_mode(dark)
+        self.settings.setValue("theme", self.theme)
+        self.settings.sync()
+        if self.settings.status() != self.settings.Status.NoError:
+            self.status.setText("Could not save the theme preference.")
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -186,6 +283,42 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(14, 10, 14, 10)
         layout.setSpacing(8)
         return frame, layout
+
+    @staticmethod
+    def collapsible_card(title: str, stretch: int = 0) -> tuple[QFrame, QWidget, QVBoxLayout]:
+        frame = QFrame()
+        frame.setObjectName("card")
+        frame_layout = QVBoxLayout(frame)
+        frame_layout.setContentsMargins(14, 10, 14, 10)
+        frame_layout.setSpacing(8)
+
+        toggle = QPushButton(f"▼  {title}")
+        toggle.setObjectName("section_toggle")
+        toggle.setCheckable(True)
+        toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(8)
+        frame_layout.addWidget(toggle)
+        frame_layout.addWidget(body)
+
+        def set_collapsed(collapsed: bool) -> None:
+            toggle.setText(f"{'▶' if collapsed else '▼'}  {title}")
+            body.setVisible(not collapsed)
+            frame.setSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Maximum if collapsed else QSizePolicy.Policy.Minimum,
+            )
+            parent_layout = frame.parentWidget().layout()
+            parent_layout.setStretchFactor(frame, 0 if collapsed else stretch)
+            frame_layout.activate()
+
+        toggle.toggled.connect(set_collapsed)
+        frame.collapse_toggle = toggle
+        frame.body = body
+        return frame, body, body_layout
 
     def icon(self, pixmap: QStyle.StandardPixmap) -> QIcon:
         return self.style().standardIcon(pixmap)
@@ -215,6 +348,15 @@ class MainWindow(QMainWindow):
         label.setObjectName(name)
         label.setWordWrap(True)
         return label
+
+    @staticmethod
+    def plot_container_for(plot: pg.PlotWidget) -> QWidget:
+        container = QWidget()
+        container.setMinimumSize(plot.minimumSize())
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(plot)
+        return container
 
     def transport_row(self, player: StemPlayer, source_row: bool) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -254,18 +396,39 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         self.transports: list[tuple] = []
+        container = QWidget()
+        self.setCentralWidget(container)
+        outer = QVBoxLayout(container)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        outer.addWidget(scroll, 1)
         central = QWidget()
-        self.setCentralWidget(central)
+        scroll.setWidget(central)
         root = QVBoxLayout(central)
         root.setContentsMargins(18, 12, 18, 12)
         root.setSpacing(8)
         header = QHBoxLayout()
         header.addWidget(self.label("StemSplit", "title"))
-        header.addWidget(self.label("Make space for every layer.", "subtitle"), 1)
+        header.addStretch()
+        self.theme_label = self.label("Light Mode", "hint")
+        self.theme_label.setWordWrap(False)
+        self.theme_switch = ToggleSwitch()
+        self.theme_switch.setToolTip("Switch between light and dark mode")
+        self.theme_switch.setChecked(self.theme == "dark")
+        self.theme_switch.toggled.connect(self.theme_changed)
+        header.addWidget(self.theme_label)
+        header.addWidget(self.theme_switch)
         root.addLayout(header)
 
-        source_card, source_layout = self.card()
-        source_layout.addWidget(self.label("1 · Source", "section"))
+        source_card, source_body, source_layout = self.collapsible_card("1 · Source")
+        source_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.source_card = source_card
+        self.source_card_body = source_body
         row = QHBoxLayout()
         self.devices = QComboBox()
         row.addWidget(self.devices, 1)
@@ -289,30 +452,41 @@ class MainWindow(QMainWindow):
         source_layout.addWidget(self.source_label)
         root.addWidget(source_card)
 
-        graph_card, graph_layout = self.card()
-        row = QHBoxLayout()
-        row.addWidget(self.label("2 · Spectrum", "section"))
-        row.addStretch()
-        self.graph_source = QComboBox()
-        self.graph_source.addItem("Mix", "mix")
-        self.graph_source.currentIndexChanged.connect(self.graph_selection_changed)
-        row.addWidget(self.graph_source)
-        graph_layout.addLayout(row)
+        graph_card, graph_body, graph_layout = self.collapsible_card("2 · Spectrum", 2)
+        graph_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.graph_card = graph_card
+        self.graph_card_body = graph_body
         self.plot = pg.PlotWidget(background="#ffffff")
-        self.plot.setMinimumHeight(80)
+        self.plot.setMinimumHeight(160)
+        self.plot.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         label_style = {"color": "#302f43", "font-size": "9pt"}
         self.plot.setLabel("bottom", "Frequency (Hz)", **label_style)
         self.plot.setLabel("left", "Level (dBFS)", **label_style)
         style_plot(self.plot, FREQ_TICKS)
         self.curve = self.plot.plot(pen=pg.mkPen("#aa93d1", width=2))
         self.curve.setClipToView(True)
-        graph_layout.addWidget(self.plot, 1)
+        self.plot_container = self.plot_container_for(self.plot)
+        graph_layout.addWidget(self.plot_container, 1)
+        self.graph_info_row = QWidget()
+        info_layout = QHBoxLayout(self.graph_info_row)
+        info_layout.setContentsMargins(0, 0, 0, 0)
+        self.graph_info_labels = []
+        info_layout.addStretch()
+        for text in format_summary((None, None, None)).splitlines():
+            info = self.label(text, "hint")
+            info.setWordWrap(False)
+            self.graph_info_labels.append(info)
+            info_layout.addWidget(info)
+            info_layout.addStretch()
+        graph_layout.addWidget(self.graph_info_row)
         graph_layout.addLayout(self.transport_row(self.source_player, True))
         graph_layout.addWidget(self.label("Average spectrum, live while recording", "hint"))
         root.addWidget(graph_card, 2)
 
-        split_card, split_layout = self.card()
-        split_layout.addWidget(self.label("3 · Stems", "section"))
+        split_card, split_body, split_layout = self.collapsible_card("3 · Stems", 3)
+        split_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.split_card = split_card
+        self.split_card_body = split_body
         row = QHBoxLayout()
         self.checkboxes: dict[str, QCheckBox] = {}
         for stem in STEMS:
@@ -340,36 +514,86 @@ class MainWindow(QMainWindow):
         columns = QHBoxLayout()
         self.play_checks: dict[str, QCheckBox] = {}
         self.stem_plots: dict[str, pg.PlotWidget] = {}
+        self.stem_plot_containers: dict[str, QWidget] = {}
         self.stem_curves: dict[str, pg.PlotDataItem] = {}
+        self.stem_info_labels = {}
+        self.stem_frames: dict[str, QFrame] = {}
+        self.stem_card_bodies: dict[str, QWidget] = {}
         for stem in STEMS:
-            column = QVBoxLayout()
+            frame = QFrame()
+            frame.setObjectName("stem")
+            frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            self.stem_frames[stem] = frame
+            frame_layout = QVBoxLayout(frame)
+            frame_layout.setContentsMargins(8, 8, 8, 8)
+            frame_layout.setSpacing(4)
+            header = QHBoxLayout()
             check = QCheckBox(self.stem_name(stem))
             check.setChecked(True)
             check.setEnabled(False)
             check.stateChanged.connect(self.playback_selection_changed)
             self.play_checks[stem] = check
+            header.addWidget(check)
+            collapse = QPushButton("▼")
+            collapse.setObjectName("collapse_toggle")
+            collapse.setCheckable(True)
+            collapse.setToolTip("Minimize stem")
+            collapse.setCursor(Qt.CursorShape.PointingHandCursor)
+            header.addWidget(collapse)
+            header.addStretch()
+            frame_layout.addLayout(header)
+            body = QWidget()
+            self.stem_card_bodies[stem] = body
+            column = QVBoxLayout(body)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(4)
             plot = pg.PlotWidget(background="#ffffff")
-            plot.setMinimumHeight(40)
+            plot.setMinimumSize(120, 150)
+            plot.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
             style_plot(plot, MINI_TICKS)
-            for axis_name in ("bottom", "left"):
-                axis = plot.getAxis(axis_name)
-                font = QFont("Segoe UI")
-                font.setPixelSize(9)
-                axis.setTickFont(font)
-            plot.getAxis("left").setWidth(28)
             self.stem_plots[stem] = plot
             self.stem_curves[stem] = plot.plot(pen=pg.mkPen("#8774b9", width=1.5))
             self.stem_curves[stem].setClipToView(True)
-            column.addWidget(check)
-            column.addWidget(plot, 1)
-            columns.addLayout(column, 1)
-        split_layout.addLayout(columns)
+            self.stem_plot_containers[stem] = self.plot_container_for(plot)
+            column.addWidget(self.stem_plot_containers[stem], 1)
+            info = self.label(format_summary((None, None, None)), "hint")
+            info.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.stem_info_labels[stem] = info
+            column.addWidget(info)
+            frame_layout.addWidget(body)
+
+            def set_stem_collapsed(collapsed: bool, stem_body=body, stem_toggle=collapse, stem_frame=frame) -> None:
+                stem_toggle.setText("▶" if collapsed else "▼")
+                stem_toggle.setToolTip("Expand stem" if collapsed else "Minimize stem")
+                stem_body.setVisible(not collapsed)
+                stem_frame.setSizePolicy(
+                    QSizePolicy.Policy.Maximum if collapsed else QSizePolicy.Policy.Expanding,
+                    QSizePolicy.Policy.Maximum if collapsed else QSizePolicy.Policy.Expanding,
+                )
+                columns.setStretchFactor(stem_frame, 0 if collapsed else 1)
+                stem_frame.layout().activate()
+
+            collapse.toggled.connect(set_stem_collapsed)
+            columns.addWidget(frame, 1)
+        columns.addStretch()
+        split_layout.addLayout(columns, 1)
 
         split_layout.addLayout(self.transport_row(self.player, False))
         root.addWidget(split_card, 3)
+        root.addStretch()
+        footer = QHBoxLayout()
+        footer.setContentsMargins(18, 0, 18, 8)
         self.status = self.label("Ready", "hint")
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        root.addWidget(self.status)
+        footer.addWidget(self.status, 1)
+        self.separation_progress = QProgressBar()
+        self.separation_progress.setRange(0, 100)
+        self.separation_progress.setValue(0)
+        self.separation_progress.setFormat("Separation: %p%")
+        self.separation_progress.setFixedWidth(180)
+        self.separation_progress.setToolTip("Model progress; tagging and export may take additional time.")
+        footer.addWidget(self.separation_progress, 0, Qt.AlignmentFlag.AlignBottom)
+        outer.addLayout(footer)
 
     def refresh_devices(self) -> None:
         self.devices.clear()
@@ -394,7 +618,6 @@ class MainWindow(QMainWindow):
         self.record_button.setEnabled(not busy and self.devices.count() > 0)
         self.stop_button.setEnabled(recording and not self.worker.stop_requested.is_set())
         self.open_button.setEnabled(not busy)
-        self.graph_source.setEnabled(not busy)
         for checkbox in self.checkboxes.values():
             checkbox.setEnabled(not busy)
         self.split_button.setEnabled(
@@ -423,14 +646,22 @@ class MainWindow(QMainWindow):
 
     def clear_stems(self) -> None:
         self.player.unload()
+        self.stem_spectra.clear()
+        self.stem_live_frame = None
         for stem in STEMS:
             self.stem_curves[stem].clear()
             self.reset_range(self.stem_plots[stem])
+            self.stem_info_labels[stem].setText(format_summary((None, None, None)))
             self.play_checks[stem].setEnabled(False)
 
-    def show_stems(self, spectra: dict, audio: dict, rate: int) -> None:
+    def show_stems(self, spectra: dict, audio: dict, rate: int,
+                   summaries: dict[str, tuple[str | None, str | None, int | None]] | None = None) -> None:
+        self.clear_stems()
+        self.stem_spectra = spectra
         for stem, (frequencies, levels) in spectra.items():
             self.draw(self.stem_plots[stem], self.stem_curves[stem], frequencies, levels)
+            summary = summaries.get(stem, (None, None, None)) if summaries is not None else (None, None, None)
+            self.stem_info_labels[stem].setText(format_summary(summary))
             self.play_checks[stem].setEnabled(True)
         self.player.load(audio, rate)
         self.playback_selection_changed()
@@ -464,10 +695,6 @@ class MainWindow(QMainWindow):
             self.source_duration = 0.0
         self.output_label.setText("No stems exported yet.")
         self.source_label.setText(f"Source: {path}")
-        self.graph_source.blockSignals(True)
-        self.graph_source.clear()
-        self.graph_source.addItem("Mix", "mix")
-        self.graph_source.blockSignals(False)
         self.analyze(path)
 
     def open_audio(self) -> None:
@@ -493,6 +720,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Invalid file name", "Choose a file name ending in .wav.")
             return
         self.reset_range(self.plot)
+        self.show_graph_summary((None, None, None))
         self.worker = CaptureWorker(self.devices.currentData(), path)
         self.worker.spectrum_ready.connect(self.show_spectrum)
         self.worker.saved.connect(self.recording_saved)
@@ -510,15 +738,15 @@ class MainWindow(QMainWindow):
 
     def analyze(self, path: Path) -> None:
         self.curve.clear()
+        self.show_graph_summary((None, None, None))
         self.worker = AnalysisWorker(path)
         self.worker.result.connect(self.show_spectrum)
+        self.worker.summary.connect(self.show_graph_summary)
         self.start_worker(f"Analyzing {path.name}…")
 
-    def graph_selection_changed(self) -> None:
-        key = self.graph_source.currentData()
-        path = self.source if key == "mix" else self.stem_paths.get(key)
-        if path is not None and self.worker is None:
-            self.analyze(path)
+    def show_graph_summary(self, summary: tuple[str | None, str | None, int | None]) -> None:
+        for label, text in zip(self.graph_info_labels, format_summary(summary).splitlines()):
+            label.setText(text)
 
     def show_spectrum(self, frequencies: np.ndarray, levels: np.ndarray) -> None:
         self.last_spectrum = (frequencies, levels)
@@ -543,6 +771,22 @@ class MainWindow(QMainWindow):
             if self.last_spectrum is not None:
                 self.draw(self.plot, self.curve, *self.last_spectrum)
 
+        player = self.player
+        if player.playing and player.loaded:
+            end = player.frame
+            if end != self.stem_live_frame:
+                self.stem_live_frame = end
+                for stem, track in player.tracks.items():
+                    samples = track[max(0, end - FFT_SIZE):end]
+                    if not len(samples):
+                        samples = np.zeros((FFT_SIZE, 1))
+                    frequencies, levels = spectrum(samples, player.rate)
+                    self.draw(self.stem_plots[stem], self.stem_curves[stem], frequencies, levels, expand_only=True)
+        elif self.stem_live_frame is not None:
+            self.stem_live_frame = None
+            for stem, (frequencies, levels) in self.stem_spectra.items():
+                self.draw(self.stem_plots[stem], self.stem_curves[stem], frequencies, levels)
+
     def start_separation(self) -> None:
         if self.source is None:
             return
@@ -557,19 +801,18 @@ class MainWindow(QMainWindow):
         output = dialog.selectedFiles()[0]
         selected = tuple(stem for stem, box in self.checkboxes.items() if box.isChecked())
         self.worker = SeparationWorker(self.source, Path(output), selected)
+        self.separation_progress.setValue(0)
+        self.worker.progress.connect(self.separation_progress.setValue)
         self.worker.result.connect(self.separation_finished)
         self.start_worker("Separating locally… The first run downloads the model; this may take a while.")
 
     def separation_finished(self, paths: dict[str, Path], report: str) -> None:
+        self.separation_progress.setValue(100)
         self.stem_paths = paths
-        self.graph_source.blockSignals(True)
-        self.graph_source.clear()
-        self.graph_source.addItem("Mix", "mix")
-        for stem in paths:
-            self.graph_source.addItem(FAMILY_LABELS[stem].split(" (")[0], stem)
-        self.graph_source.blockSignals(False)
         text = f"Stems saved in: {next(iter(paths.values())).parent}"
-        self.output_label.setText(f"{text}\n{report}" if report else text)
+        visible_report = "\n".join(line for line in report.splitlines()
+                                   if not line.startswith("Instrument tagging"))
+        self.output_label.setText(f"{text}\n{visible_report}" if visible_report else text)
         self.pending_stems = True
 
     def start_worker(self, message: str) -> None:
@@ -611,6 +854,8 @@ class MainWindow(QMainWindow):
     def show_error(self, message: str) -> None:
         if isinstance(self.worker, CaptureWorker):
             self.curve.clear()
+        elif isinstance(self.worker, SeparationWorker):
+            self.separation_progress.setValue(0)
         self.status.setText(message.splitlines()[0])
         QMessageBox.critical(self, "StemSplit", message)
 

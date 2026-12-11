@@ -52,15 +52,25 @@ may be installed separately according to PyTorch's instructions.
 3. Select the desired stems and choose **Separate selected stems**. Choose an
    output folder, not an audio file. The source's folder is preselected; click
    **Choose** to use it, or select another folder. A new uniquely named
-   subfolder will hold the selected WAVs.
-   The frequency graph can display the mix or any exported stem.
+   subfolder will hold the selected WAVs. The bottom-right progress bar tracks
+   Demucs processing; tagging and export may take additional time before completion.
+   The main frequency graph shows the source; each stem has its own graph.
 
-The graph shows an averaged spectrum, not a time-frequency spectrogram. During
-capture it shows the latest audio. Separation occurs after recording, not in
-real time. The four names are model output categories, **not verified
-instrument-presence detection**: `other` combines everything outside vocals,
+The graphs show frequency spectra, not time-frequency spectrograms. The main
+graph shows the latest audio during capture and source playback; otherwise it
+shows an average. Stem graphs show each loaded stem during stem playback, even
+when it is muted, and averages otherwise. Collapse section headers or individual
+stem graphs to make room; scroll to reach content that does not fit. Below each
+graph, Scale is the dominant pitch class, Chord
+is an estimated dominant major or minor triad, and Tempo is an estimated BPM
+for the whole recording or stem. These are approximate, not live chord or key
+transcriptions; a dash means an estimate is unavailable. Separation occurs after recording, not in real time. The
+four names are model output categories, **not verified instrument-presence
+detection**: `other` combines everything outside vocals,
 bass, and drums. Separation can contain artifacts and bleed; individual
 instruments such as guitar and piano cannot be selected separately.
+
+The Light Mode/Dark Mode toggle remembers your choice between launches.
 
 Capture is stereo, 48 kHz, 24-bit WAV. Demucs resamples its input to 44.1 kHz
 and exports stereo float32 WAV; it does not preserve the source's high

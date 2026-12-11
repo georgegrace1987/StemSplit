@@ -6,9 +6,44 @@ import time
 
 import numpy as np
 import soundcard as sc
+from soundcard.mediafoundation import _ffi
 from PySide6.QtCore import QObject, Signal
 
 CHUNK = 2048
+LIMIT_KNEE = 0.8
+
+
+def soft_limit(samples: np.ndarray) -> np.ndarray:
+    """Leave samples below the knee untouched and smoothly compress the rest into [-1, 1].
+
+    Separated stems can sum above full scale; hard clipping that overshoot is audible as crackle.
+    """
+    magnitude = np.abs(samples)
+    over = magnitude > LIMIT_KNEE
+    if not over.any():
+        return samples
+    room = 1.0 - LIMIT_KNEE
+    limited = samples.copy()
+    limited[over] = np.sign(samples[over]) * (LIMIT_KNEE + room * np.tanh((magnitude[over] - LIMIT_KNEE) / room))
+    return limited
+
+
+def write_exact(output, data: np.ndarray, quit: threading.Event) -> None:
+    """Queue data on a soundcard player, releasing exactly the frames that were written.
+
+    soundcard's play() releases every free buffer frame on each pass even when fewer frames remain,
+    so the unwritten part of the device buffer replays stale audio (irregular crackle).
+    """
+    data = np.ascontiguousarray(data, dtype=np.float32)
+    while len(data) and not quit.is_set():
+        count = min(output._render_available_frames(), len(data))
+        if count == 0:
+            time.sleep(0.001)
+            continue
+        buffer = output._render_buffer(count)
+        _ffi.memmove(buffer[0], data[:count].tobytes(), count * data.shape[1] * 4)
+        output._render_release(count)
+        data = data[count:]
 
 
 class StemPlayer(QObject):
@@ -83,12 +118,14 @@ class StemPlayer(QObject):
         for name in tuple(self.active):
             chunk = self.tracks[name][start:start + count]
             mix[:len(chunk)] += chunk
-        return np.clip(mix, -1.0, 1.0)
+        return soft_limit(mix)
 
     def _run(self, quit: threading.Event) -> None:
         ctypes.windll.ole32.CoInitializeEx(None, 0)
         try:
-            with sc.default_speaker().player(samplerate=self.rate, channels=2) as output:
+            with sc.default_speaker().player(samplerate=self.rate, channels=2,
+                                             blocksize=self.rate // 8) as output:
+                chunk = CHUNK
                 while not quit.is_set():
                     if not self.playing:
                         time.sleep(0.02)
@@ -99,11 +136,10 @@ class StemPlayer(QObject):
                         self.frame = 0
                         self.state_changed.emit()
                         continue
-                    count = min(CHUNK, self.frames - start)
-                    output.play(self._mix(start, count))
+                    write_exact(output, self._mix(start, chunk), quit)
                     # A rewind during the blocking write must not be overwritten.
                     if self.frame == start:
-                        self.frame = start + count
+                        self.frame = start + min(chunk, self.frames - start)
         except Exception as exc:
             self.playing = False
             self.failed.emit(f"Playback failed: {exc}")
