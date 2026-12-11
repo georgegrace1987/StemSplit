@@ -21,18 +21,28 @@ estimated list of the taxonomy categories heard (also saved as
 `instruments.txt`). These are estimates; the first run downloads about 330 MB
 of tagger data. If tagging fails, separation still completes.
 
-## Setup
+## Run on Windows
 
-Install **64-bit Python 3.11**, then in PowerShell from this folder:
+The release is a standalone executable for 64-bit Windows. No Python
+installation is required on the computer running the app. Download
+`StemSplit.exe` from the release's `dist/` folder and double-click it.
+
+The first separation downloads the Demucs model. Instrument tagging may also
+download about 330 MB of data. Both require an internet connection.
+
+## Build a Windows release
+
+Build on 64-bit Windows with Python 3.11. From the repository root:
 
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m stemsplit
+.\.venv\Scripts\python.exe -m pip install pyinstaller
+powershell -ExecutionPolicy Bypass -File .\build_windows.ps1
 ```
 
-Alternatively, if you have `uv`, run `uv venv --python 3.11 .venv` and
-`uv pip install --python .venv\Scripts\python.exe -r requirements.txt`.
+The resulting standalone app is `dist\StemSplit.exe`. The build does not bundle
+the `demo/` folder or its audio files.
 
 The dependencies include PyTorch and are large. The first separation downloads
 the Demucs model from its official model host; an internet connection is needed

@@ -146,6 +146,27 @@ class AudioTests(unittest.TestCase):
             self.assertEqual({path.name for path in result["vocals"].parent.iterdir()},
                              {"vocals.wav", "strings.wav"})
 
+    def test_frozen_separation_invokes_demucs_helper_in_same_executable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "song.wav"
+            sf.write(source, np.linspace(-0.5, 0.5, 100), 44100)
+            commands = []
+
+            def fake_run(command, _environment, _progress):
+                commands.append(command)
+                output = Path(command[command.index("-o") + 1]) / "htdemucs_6s" / "input"
+                output.mkdir(parents=True)
+                sf.write(output / "vocals.wav", np.ones((10, 2), dtype=np.float32), 44100)
+
+            with patch.object(sys, "frozen", True, create=True), \
+                    patch("stemsplit.audio.run_demucs", side_effect=fake_run):
+                result, _report = separate(source, root, ("vocals",))
+
+            self.assertEqual(set(result), {"vocals"})
+            self.assertEqual(commands[0][1], "--stemsplit-demucs")
+            self.assertTrue(Path(commands[0][2]).name == "demucs.log")
+
     def test_tag_scores_map_to_taxonomy_categories(self):
         found = dict(categories_from_scores({"Trumpet": 0.6, "Flute": 0.3, "Violin, fiddle": 0.05}))
         self.assertEqual(set(found), {"Wind / Brass", "Wind / Woodwind"})
@@ -190,6 +211,15 @@ class AudioTests(unittest.TestCase):
         script = "import sys; sys.stderr.write('model error\\n'); sys.exit(1)"
         with self.assertRaisesRegex(RuntimeError, "model error"):
             run_demucs([sys.executable, "-u", "-c", script], dict(os.environ))
+
+    def test_frozen_demucs_helper_captures_output_for_parent_process(self):
+        from stemsplit._demucs_helper import run
+
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "demucs.log"
+            with patch("demucs.separate.main", side_effect=lambda arguments: print("Demucs", arguments)):
+                run(log, ["--example"])
+            self.assertEqual(log.read_text(encoding="utf-8"), "Demucs ['--example']\n")
 
 
 if __name__ == "__main__":

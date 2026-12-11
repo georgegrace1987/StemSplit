@@ -401,12 +401,11 @@ def run_demucs(command: list[str], environment: dict[str, str],
     output = ""
     line = ""
     last_progress = -1
-    with subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=environment,
-        creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0),
-    ) as process:
-        assert process.stdout is not None
-        while char := process.stdout.read(1):
+    frozen_log = Path(command[2]) if len(command) > 2 and command[1] == "--stemsplit-demucs" else None
+
+    def consume(text: str) -> None:
+        nonlocal output, line, last_progress
+        for char in text:
             output = (output + char)[-4000:]
             if char in "\r\n":
                 line = ""
@@ -419,6 +418,25 @@ def run_demucs(command: list[str], environment: dict[str, str],
                     if value > last_progress:
                         last_progress = value
                         progress(value)
+
+    if frozen_log:
+        frozen_log.write_text("", encoding="utf-8")
+
+    with subprocess.Popen(
+        command, stdout=subprocess.DEVNULL if frozen_log else subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, errors="replace", env=environment,
+        creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0),
+    ) as process:
+        if frozen_log:
+            with frozen_log.open("rb") as log:
+                while process.poll() is None:
+                    consume(log.read().decode("utf-8", errors="replace"))
+                    time.sleep(0.05)
+                consume(log.read().decode("utf-8", errors="replace"))
+        else:
+            assert process.stdout is not None
+            while char := process.stdout.read(1):
+                consume(char)
         if process.wait():
             raise RuntimeError(f"Demucs failed:\n{output.strip()}")
 
@@ -431,10 +449,13 @@ def separate(source: Path, output_parent: Path, selected: tuple[str, ...],
         temporary_path = Path(temporary)
         input_path = temporary_path / "input.wav"
         prepare_input(source, input_path)
-        command = [
-            sys.executable, "-m", "demucs", "-n", MODEL, "--float32",
-            "-o", str(temporary_path / "separated"), str(input_path),
+        arguments = [
+            "-n", MODEL, "--float32", "-o", str(temporary_path / "separated"), str(input_path),
         ]
+        if getattr(sys, "frozen", False):
+            command = [sys.executable, "--stemsplit-demucs", str(temporary_path / "demucs.log"), *arguments]
+        else:
+            command = [sys.executable, "-m", "demucs", *arguments]
         # Leave CPU headroom so the UI stays responsive while Demucs runs.
         threads = str(max(1, (os.cpu_count() or 2) - 2))
         environment = {**os.environ, "OMP_NUM_THREADS": threads, "MKL_NUM_THREADS": threads}

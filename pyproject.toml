@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stemsplit"
+version = "1.0.0"
+description = "Windows desktop app for recording, analyzing, and separating system audio"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "numpy>=1.24,<2",
+    "PySide6-Essentials>=6.6,<7",
+    "pyqtgraph>=0.13,<0.14",
+    "soundcard>=0.4.3,<0.5",
+    "soundfile>=0.12,<0.14",
+    "demucs==4.0.1",
+    "torch==2.5.1",
+    "torchaudio==2.5.1",
+    "panns-inference>=0.1.1",
+]
+
+[project.scripts]
+stemsplit = "stemsplit.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["stemsplit*"]

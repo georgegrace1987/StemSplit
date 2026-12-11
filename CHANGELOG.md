@@ -4,6 +4,7 @@
 
 ### Added
 
+- Standalone, single-file Windows executable for launching StemSplit without installing Python; release builds exclude the demo folder.
 - Light Mode/Dark Mode toggle switch at the top right of the window; the existing theme is Light Mode.
 - Borders around each stem sub-section.
 - Collapsible Source, Spectrum, Stems, and individual stem sections.
