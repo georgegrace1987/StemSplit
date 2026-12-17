@@ -23,6 +23,8 @@ if ($LASTEXITCODE -ne 0) {
     --collect-all panns_inference `
     --collect-all torchaudio `
     --hidden-import stemsplit._demucs_helper `
+    --add-data "stemsplit\logo.png;stemsplit" `
+    --add-data "stemsplit\logo_dark.png;stemsplit" `
     stemsplit_launcher.py
 
 if ($LASTEXITCODE -ne 0) {

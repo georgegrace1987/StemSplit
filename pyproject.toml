@@ -25,3 +25,6 @@ stemsplit = "stemsplit.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["stemsplit*"]
+
+[tool.setuptools.package-data]
+stemsplit = ["logo.png", "logo_dark.png"]

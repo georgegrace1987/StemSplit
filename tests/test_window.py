@@ -8,10 +8,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 from PySide6.QtCore import QObject, QSettings, QTimer, Qt, Signal
-from PySide6.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QPushButton, QScrollArea
+from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QLabel, QPushButton, QScrollArea
 
 from stemsplit.audio import FFT_SIZE, SeparationWorker, spectrum
-from stemsplit.window import MainWindow
+from stemsplit.window import THEMES, MainWindow
 
 
 class StemGraphTests(unittest.TestCase):
@@ -25,6 +26,48 @@ class StemGraphTests(unittest.TestCase):
 
     def tearDown(self):
         self.window.close()
+
+    def test_logo_appears_next_to_title_in_both_themes(self):
+        self.window.show()
+        for width, height in ((420, 360), (1020, 800)):
+            self.window.resize(width, height)
+            light_geometry = None
+            for dark, filename in ((False, "logo.png"), (True, "logo_dark.png")):
+                self.window.set_dark_mode(dark)
+                self.window.apply_scale()
+                self.app.processEvents()
+                logo = self.window.logo_label
+                title = self.window.findChild(QLabel, "title")
+                with self.subTest(dark=dark, size=(width, height)):
+                    self.assertFalse(logo.pixmap().isNull())
+                    original = QPixmap(str(Path(__file__).resolve().parents[1] / "stemsplit" / filename))
+                    expected = original.scaled(
+                        round(105 * self.window.scale), round(42 * self.window.scale),
+                        Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
+                    )
+                    self.assertEqual(logo.pixmap().toImage(), expected.toImage())
+                    if light_geometry is None:
+                        light_geometry = logo.geometry()
+                    else:
+                        self.assertEqual(logo.geometry(), light_geometry)
+                    self.assertTrue(logo.isVisible())
+                    self.assertLess(logo.geometry().right(), title.geometry().left())
+                    self.assertLess(title.geometry().right(), self.window.theme_label.geometry().left())
+                    self.assertLessEqual(
+                        abs(logo.geometry().center().y() - title.geometry().center().y()), 1
+                    )
+
+    def test_dark_logo_background_is_transparent(self):
+        self.window.resize(1020, 800)
+        self.window.set_dark_mode(True)
+        self.window.show()
+        self.app.processEvents()
+        logo = self.window.logo_label
+        image = logo.parentWidget().grab(logo.geometry()).toImage()
+        background = QColor(THEMES["dark"]["bg"])
+        self.assertEqual(image.pixelColor(2, 2), background)
+        self.assertEqual(image.pixelColor(50, 20), background)
+        self.assertNotEqual(image.pixelColor(44, 18), background)
 
     def test_components_can_be_minimized_individually(self):
         self.assertFalse(hasattr(self.window, "graph_source"))
@@ -249,14 +292,18 @@ class StemGraphTests(unittest.TestCase):
                     patch.object(MainWindow, "refresh_devices"):
                 first = MainWindow()
                 self.assertEqual(first.theme, "light")
+                light_logo = first.logo_label.pixmap().toImage()
                 first.theme_switch.setChecked(True)
                 self.assertEqual(first.theme_label.text(), "Dark Mode")
+                dark_logo = first.logo_label.pixmap().toImage()
+                self.assertNotEqual(light_logo, dark_logo)
                 self.assertIn("theme=dark", Path(path).read_text(encoding="utf-8"))
                 first.close()
                 second = MainWindow()
                 self.assertTrue(second.theme_switch.isChecked())
                 self.assertEqual(second.theme, "dark")
                 self.assertEqual(second.theme_label.text(), "Dark Mode")
+                self.assertEqual(second.logo_label.pixmap().toImage(), dark_logo)
                 second.theme_switch.setChecked(False)
                 second.close()
                 third = MainWindow()

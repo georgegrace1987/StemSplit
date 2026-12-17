@@ -30,6 +30,10 @@ installation is required on the computer running the app. Download
 The first separation downloads the Demucs model. Instrument tagging may also
 download about 330 MB of data. Both require an internet connection.
 
+To run from a source checkout with dependencies installed, use
+`.\.venv\Scripts\python.exe -m stemsplit` from the repository root. Direct
+execution of `stemsplit\__main__.py` is also supported.
+
 ## Build a Windows release
 
 Build on 64-bit Windows with Python 3.11. From the repository root:

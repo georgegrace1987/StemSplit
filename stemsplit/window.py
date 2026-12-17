@@ -43,6 +43,7 @@ QToolTip { background: $text; color: $bg; border: none; padding: 4px; }
 QFrame#card { background: $card; border: 1px solid $border; border-radius: 10px; }
 QFrame#stem { background: transparent; border: 1px solid $stemborder; border-radius: 8px; }
 QLabel { background: transparent; }
+QLabel#logo { background: $logo_bg; border-radius: 4px; }
 QLabel#title { font-size: 20px; font-weight: 700; color: $title; }
 QLabel#hint { color: $hint; }
 QLabel#section { font-size: 13px; font-weight: 700; }
@@ -64,12 +65,12 @@ QCheckBox::indicator { width: 15px; height: 15px; }
 """
 THEMES = {
     "light": dict(
-        bg="#f7f5fb", text="#302f43", scroll="#cfc7e3", card="#ffffff", border="#ebe8f1", stemborder="#cfc7e3",
+        bg="#f7f5fb", logo_bg="white", text="#302f43", scroll="#cfc7e3", card="#ffffff", border="#ebe8f1", stemborder="#cfc7e3",
         title="#383151", hint="#777188", progress="#d9d9d9", btn="#e9e3f7", btnhover="#dbd0f0", btndis="#efedf2",
         btndistext="#aaa5b1", primary="#8774b9", primaryhover="#7562a7", primarydis="#d3ccdf",
         primarydistext="#f6f5f8", combo="#f8f6fb", comboborder="#e6e1ed", curve="#aa93d1", stemcurve="#8774b9"),
     "dark": dict(
-        bg="#1e1c26", text="#e6e3ee", scroll="#4a4560", card="#2a2735", border="#3a3649", stemborder="#4a4560",
+        bg="#1e1c26", logo_bg="transparent", text="#e6e3ee", scroll="#4a4560", card="#2a2735", border="#3a3649", stemborder="#4a4560",
         title="#e6e3ee", hint="#9d98ad", progress="#3a3649", btn="#3a3649", btnhover="#48435c", btndis="#2c2a36",
         btndistext="#6c677a", primary="#8774b9", primaryhover="#9a88cc", primarydis="#3d3850",
         primarydistext="#7b768a", combo="#332f41", comboborder="#48435c", curve="#b9a3e0", stemcurve="#a995d6"),
@@ -227,6 +228,10 @@ class MainWindow(QMainWindow):
             return
         self.scale = scale
         self.setStyleSheet(scaled_style(scale, self.theme))
+        self.logo_label.setPixmap(self.logo_pixmap.scaled(
+            round(105 * scale), round(42 * scale),
+            Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
+        ))
         if hasattr(self, "plot"):
             font = QFont("Segoe UI")
             font.setPixelSize(max(10, round(12 * scale)))
@@ -245,6 +250,7 @@ class MainWindow(QMainWindow):
 
     def set_dark_mode(self, dark: bool) -> None:
         self.theme = "dark" if dark else "light"
+        self.logo_pixmap = self.logo_pixmaps[self.theme]
         self.theme_label.setText("Dark Mode" if dark else "Light Mode")
         colors = THEMES[self.theme]
         self.theme_switch.on_color = QColor(colors["primary"])
@@ -413,6 +419,17 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(18, 12, 18, 12)
         root.setSpacing(8)
         header = QHBoxLayout()
+        self.logo_pixmaps = {}
+        for theme, filename in (("light", "logo.png"), ("dark", "logo_dark.png")):
+            logo_path = Path(__file__).with_name(filename)
+            pixmap = QPixmap(str(logo_path))
+            if pixmap.isNull():
+                raise RuntimeError(f"Could not load logo: {logo_path}")
+            self.logo_pixmaps[theme] = pixmap
+        self.logo_label = QLabel()
+        self.logo_label.setObjectName("logo")
+        self.logo_label.setAccessibleName("George Grace logo")
+        header.addWidget(self.logo_label)
         header.addWidget(self.label("StemSplit", "title"))
         header.addStretch()
         self.theme_label = self.label("Light Mode", "hint")
